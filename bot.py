@@ -105,6 +105,67 @@ async def _refresh_guild_tracking(guild: discord.Guild) -> None:
     _sync_alone_timer(guild, target)
 
 
+async def _send_disconnect_notice(
+    guild: discord.Guild,
+    target: discord.Member,
+    voice_channel: discord.VoiceChannel,
+    alone_minutes: int,
+) -> None:
+    """Post a message to NOTIFY_CHANNEL_ID after disconnecting the target."""
+    if config.NOTIFY_CHANNEL_ID <= 0:
+        return
+
+    notify_channel = guild.get_channel(config.NOTIFY_CHANNEL_ID)
+    if notify_channel is None:
+        try:
+            notify_channel = await guild.fetch_channel(config.NOTIFY_CHANNEL_ID)
+        except discord.NotFound:
+            log.error(
+                "Notify channel %s not found in guild %s.",
+                config.NOTIFY_CHANNEL_ID,
+                guild.id,
+            )
+            return
+        except discord.HTTPException as exc:
+            log.error("Could not fetch notify channel %s: %s", config.NOTIFY_CHANNEL_ID, exc)
+            return
+
+    if not isinstance(notify_channel, discord.TextChannel):
+        log.error(
+            "NOTIFY_CHANNEL_ID %s is not a text channel (got %s).",
+            config.NOTIFY_CHANNEL_ID,
+            type(notify_channel).__name__,
+        )
+        return
+
+    me = guild.me
+    if me is None:
+        return
+
+    perms = notify_channel.permissions_for(me)
+    if not perms.send_messages:
+        log.error(
+            "Missing Send Messages permission in #%s (%s).",
+            notify_channel.name,
+            notify_channel.id,
+        )
+        return
+
+    content = (
+        f"{target.mention}, stop afk-ing. Go to bed. Or work. Or go queue it up."
+        #f"after being alone for **{alone_minutes}** minutes."
+    )
+    try:
+        await notify_channel.send(content)
+    except discord.Forbidden:
+        log.error(
+            "Forbidden sending disconnect notice to #%s. Check channel overwrites and Send Messages.",
+            notify_channel.name,
+        )
+    except discord.HTTPException as exc:
+        log.error("HTTP error sending disconnect notice: %s", exc)
+
+
 async def _disconnect_if_still_alone(
     guild: discord.Guild,
     channel_id: int,
@@ -150,14 +211,16 @@ async def _disconnect_if_still_alone(
         )
         return
 
+    alone_minutes = int(elapsed.total_seconds() // 60)
     try:
         await target.move_to(None)
         log.info(
             "Disconnected user %s from #%s after %s minutes alone.",
             config.TARGET_USER_ID,
             channel.name,
-            int(elapsed.total_seconds() // 60),
+            alone_minutes,
         )
+        await _send_disconnect_notice(guild, target, channel, alone_minutes)
     except discord.Forbidden:
         log.error(
             "Forbidden while moving user %s out of #%s. Check role hierarchy and Move Members.",
